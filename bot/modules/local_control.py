@@ -63,7 +63,8 @@ class LocalControl:
 
     # --- sending to the window ---
     def send(self, obj: dict) -> None:
-        data = (json.dumps(obj, ensure_ascii=False) + "\n").encode()
+        # default=: one odd value must never kill the window's connection.
+        data = (json.dumps(obj, ensure_ascii=False, default=self._text) + "\n").encode()
         with self.lock:
             for client in list(self.clients):
                 try:
@@ -74,16 +75,23 @@ class LocalControl:
     def reply(self, text: str) -> None:
         self.send({"reply": str(text)})
 
+    @staticmethod
+    def _text(value) -> str:
+        """TeamTalk gives names as bytes on Linux; the window needs text."""
+        if isinstance(value, (bytes, bytearray)):
+            return bytes(value).decode("utf-8", "replace")
+        return "" if value is None else str(value)
+
     def status(self) -> dict:
         bot = self.bot
         out = {"connected": False, "logged_in": False, "channel": "", "state": "Stopped",
-               "track": "", "volume": 0, "nickname": bot.config.teamtalk.nickname}
+               "track": "", "volume": 0, "nickname": self._text(bot.config.teamtalk.nickname)}
         try:
             flags = bot.ttclient.flags
             out["connected"] = bool(flags & Flags.CONNECTED)
             out["logged_in"] = bool(flags & Flags.AUTHORIZED)
             if out["logged_in"]:
-                out["channel"] = bot.ttclient.channel.name or "/"
+                out["channel"] = self._text(bot.ttclient.channel.name) or "/"
         except Exception:  # noqa: BLE001  (said as not connected)
             pass
         try:
@@ -91,7 +99,7 @@ class LocalControl:
             out["volume"] = int(bot.player.volume)
             track = getattr(bot.player, "track", None)
             if out["state"] != "Stopped" and track is not None:
-                out["track"] = str(getattr(track, "name", "") or getattr(track, "url", ""))
+                out["track"] = self._text(getattr(track, "name", "") or getattr(track, "url", ""))
         except Exception:  # noqa: BLE001
             pass
         return out
@@ -133,7 +141,10 @@ class LocalControl:
                 buffer += chunk
                 while b"\n" in buffer:
                     line, buffer = buffer.split(b"\n", 1)
-                    self.handle(line)
+                    try:
+                        self.handle(line)
+                    except Exception:  # noqa: BLE001  (keep the window connected)
+                        logging.exception("Sona Media Center's request failed; still listening.")
         except OSError:
             pass
         finally:
